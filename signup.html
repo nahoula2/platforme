@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Inscription — Recyclis</title>
+<link rel="icon" href="assets/img/logo.png">
+<link rel="stylesheet" href="assets/css/style.css">
+</head>
+<body>
+
+<div class="auth-shell">
+  <div class="auth-card">
+    <div class="auth-logo"><a href="index.html"><img src="assets/img/logo.png" alt="Recyclis"></a></div>
+    <h1>Créer un compte</h1>
+    <p class="auth-sub">Rejoignez Recyclis pour commencer à signaler et valoriser vos déchets.</p>
+
+    <div class="auth-error" id="auth-error"></div>
+
+    <form id="signup-form">
+      <div class="field">
+        <label for="type">Type de compte</label>
+        <select id="type">
+          <option value="particulier">Particulier — Ménage / Café / Commerce</option>
+          <option value="professionnel">Professionnel — Hôtel / Restaurant</option>
+          <option value="collecteur">Collecteur</option>
+        </select>
+        <div class="hint">Détermine le tableau de bord affiché après connexion.</div>
+      </div>
+      <div class="field">
+        <label for="nom">Nom complet / raison sociale</label>
+        <input type="text" id="nom" required placeholder="Ex. Sarra Ben Ali">
+      </div>
+      <div class="field">
+        <label for="email">Adresse email</label>
+        <input type="email" id="email" required placeholder="vous@exemple.com">
+      </div>
+      <div class="field">
+        <label for="ville">Ville</label>
+        <input type="text" id="ville" placeholder="Ex. Tunis">
+      </div>
+      <div class="field">
+        <label for="password">Mot de passe</label>
+        <input type="password" id="password" required minlength="4" placeholder="4 caractères minimum">
+      </div>
+      <button type="submit" class="btn btn-primary btn-block">Créer mon compte</button>
+    </form>
+
+    <p class="auth-switch">Déjà inscrit ? <a href="login.html">Se connecter</a></p>
+  </div>
+</div>
+
+<script src="assets/js/util.js"></script>
+<script src="assets/js/db.js"></script>
+<script src="assets/js/auth.js"></script>
+<script>
+  redirectIfAuthed();
+
+  const requestedType = qs("type");
+  if (requestedType) document.getElementById("type").value = requestedType;
+
+  const errorBox = document.getElementById("auth-error");
+  document.getElementById("signup-form").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const nom = document.getElementById("nom").value.trim();
+    const email = document.getElementById("email").value.trim();
+    const ville = document.getElementById("ville").value.trim();
+    const password = document.getElementById("password").value;
+    const type = document.getElementById("type").value;
+
+    const result = signup({ nom, email, password, ville, type });
+    if (result.error) {
+      errorBox.textContent = result.error;
+      errorBox.classList.add("show");
+      return;
+    }
+    location.href = homeForUser(result.user);
+  });
+</script>
+</body>
+</html>

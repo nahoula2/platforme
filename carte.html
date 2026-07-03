@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Carte des signalements — Recyclis</title>
+<link rel="icon" href="assets/img/logo.png">
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<link rel="stylesheet" href="assets/css/style.css">
+</head>
+<body>
+
+<header class="navbar"><div id="navbar-root"></div></header>
+
+<main class="app">
+  <div class="container">
+    <div class="page-header">
+      <h1>🗺️ Carte des signalements</h1>
+      <p>Tous les déchets signalés par la communauté, positionnés et colorés selon leur niveau de danger.</p>
+    </div>
+
+    <div class="filter-bar" id="danger-filters"></div>
+
+    <div class="map-wrap">
+      <div id="map"></div>
+      <div class="map-legend">
+        <span><span class="dot" style="background:#d03b3b"></span>Très dangereux</span>
+        <span><span class="dot" style="background:#ec835a"></span>Dangereux</span>
+        <span><span class="dot" style="background:#d98a00"></span>Modéré</span>
+        <span><span class="dot" style="background:#0ca30c"></span>Faible impact</span>
+      </div>
+    </div>
+
+    <div class="stat-grid">
+      <div class="stat-tile"><div class="label">Signalements affichés</div><div class="value" id="count-shown">0</div></div>
+      <div class="stat-tile"><div class="label">Dont très dangereux</div><div class="value" id="count-critical">0</div></div>
+      <div class="stat-tile"><div class="label">Déjà collectés</div><div class="value" id="count-valorise">0</div></div>
+      <div class="stat-tile"><div class="label">CO2 total évité</div><div class="value green" id="count-co2">0 kg</div></div>
+    </div>
+  </div>
+</main>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="assets/js/util.js"></script>
+<script src="assets/js/db.js"></script>
+<script src="assets/js/auth.js"></script>
+<script src="assets/js/ai.js"></script>
+<script>
+  const user = requireAuth();
+  initAppNavbar("carte");
+
+  const TUNIS = { lat: 36.8065, lng: 10.1815 };
+
+  const map = L.map("map").setView([TUNIS.lat, TUNIS.lng], 12);
+  L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+    attribution: "&copy; OpenStreetMap contributors",
+    maxZoom: 18,
+  }).addTo(map);
+
+  let activeFilters = new Set(["critical", "serious", "warning", "good"]);
+  let markers = [];
+
+  const filterBar = document.getElementById("danger-filters");
+  filterBar.innerHTML = Object.entries(DANGER_META).map(([key, meta]) =>
+    `<div class="chip active" data-key="${key}">${meta.icon} ${meta.label}</div>`
+  ).join("");
+
+  filterBar.querySelectorAll(".chip").forEach((chip) => {
+    chip.addEventListener("click", () => {
+      const key = chip.dataset.key;
+      chip.classList.toggle("active");
+      if (activeFilters.has(key)) activeFilters.delete(key); else activeFilters.add(key);
+      render();
+    });
+  });
+
+  function render() {
+    markers.forEach((m) => map.removeLayer(m));
+    markers = [];
+
+    const all = DB.getSignalements();
+    const shown = all.filter((s) => activeFilters.has(s.dangerNiveau));
+
+    shown.forEach((s) => {
+      const c = getCategory(s.categorie);
+      const color = DANGER_META[s.dangerNiveau].hex;
+      const sMeta = STATUT_META[s.statut];
+      const marker = L.circleMarker([s.lat, s.lng], {
+        radius: 9, color: "#fff", weight: 2, fillColor: color, fillOpacity: 0.9,
+      }).addTo(map);
+      marker.bindPopup(`
+        <strong>${c.icon} ${c.label}</strong><br>
+        Quantité : ${s.quantiteKg} kg<br>
+        CO2 évité : ${s.co2Estime} kg<br>
+        Statut : ${sMeta.icon} ${sMeta.label}<br>
+        <span class="small">${formatDate(s.dateCreation)}</span>
+      `);
+      markers.push(marker);
+    });
+
+    if (markers.length > 0) {
+      map.fitBounds(L.featureGroup(markers).getBounds().pad(0.25));
+    }
+
+    document.getElementById("count-shown").textContent = shown.length;
+    document.getElementById("count-critical").textContent = shown.filter((s) => s.dangerNiveau === "critical").length;
+    document.getElementById("count-valorise").textContent = shown.filter((s) => s.statut === "collecte").length;
+    document.getElementById("count-co2").textContent = `${Math.round(shown.reduce((sum, s) => sum + s.co2Estime, 0))} kg`;
+  }
+
+  render();
+</script>
+</body>
+</html>

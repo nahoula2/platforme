@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Connexion — Recyclis</title>
+<link rel="icon" href="assets/img/logo.png">
+<link rel="stylesheet" href="assets/css/style.css">
+</head>
+<body>
+
+<div class="auth-shell">
+  <div class="auth-card">
+    <div class="auth-logo"><a href="index.html"><img src="assets/img/logo.png" alt="Recyclis"></a></div>
+    <h1>Connexion à Recyclis</h1>
+    <p class="auth-sub">Accédez à votre espace pour signaler, suivre et valoriser vos déchets.</p>
+
+    <div class="auth-error" id="auth-error"></div>
+
+    <form id="login-form">
+      <div class="field">
+        <label for="email">Adresse email</label>
+        <input type="email" id="email" required placeholder="vous@exemple.com">
+      </div>
+      <div class="field">
+        <label for="password">Mot de passe</label>
+        <input type="password" id="password" required placeholder="••••••••">
+      </div>
+      <button type="submit" class="btn btn-primary btn-block">Se connecter</button>
+    </form>
+
+    <p class="auth-switch">Pas encore de compte ? <a href="signup.html">Créer un compte</a></p>
+
+    <div class="auth-demo">
+      <p class="small text-muted" style="text-align:center;margin-bottom:8px">Pour le jury / démonstration rapide</p>
+      <button type="button" class="btn btn-dark btn-block" data-demo="demo@recyclis.tn|demo123">🎬 Client — Ménage / Café</button>
+      <button type="button" class="btn btn-outline btn-block mt-8" data-demo="contact@lesoliviers.tn|oliviers123">🏨 Hôtel Les Oliviers (professionnel)</button>
+      <button type="button" class="btn btn-outline btn-block mt-8" data-demo="collecteur@recyclis.tn|collecteur123">🚚 Collecteur (pilote Sfax)</button>
+      <button type="button" class="btn btn-outline btn-block mt-8" data-demo="admin@recyclis.tn|admin123">🏛️ Administration — Recyclis</button>
+    </div>
+  </div>
+</div>
+
+<script src="assets/js/util.js"></script>
+<script src="assets/js/db.js"></script>
+<script src="assets/js/auth.js"></script>
+<script>
+  redirectIfAuthed();
+
+  const errorBox = document.getElementById("auth-error");
+  document.getElementById("login-form").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const email = document.getElementById("email").value.trim();
+    const password = document.getElementById("password").value;
+    const user = login(email, password);
+    if (!user) {
+      errorBox.textContent = "Email ou mot de passe incorrect.";
+      errorBox.classList.add("show");
+      return;
+    }
+    const redirect = qs("redirect");
+    location.href = redirect ? decodeURIComponent(redirect) : homeForUser(user);
+  });
+
+  document.querySelectorAll("[data-demo]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const [demoEmail, demoPassword] = btn.dataset.demo.split("|");
+      const user = login(demoEmail, demoPassword);
+      location.href = homeForUser(user);
+    });
+  });
+</script>
+</body>
+</html>

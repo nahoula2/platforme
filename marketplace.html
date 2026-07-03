@@ -1,0 +1,159 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Marketplace — Recyclis</title>
+<link rel="icon" href="assets/img/logo.png">
+<link rel="stylesheet" href="assets/css/style.css">
+</head>
+<body>
+
+<header class="navbar"><div id="navbar-root"></div></header>
+
+<main class="app">
+  <div class="container">
+    <div class="page-header flex between center-y" style="flex-wrap:wrap;gap:12px">
+      <div>
+        <h1>🛒 Marketplace Recyclis</h1>
+        <p>Catégories triées du déchet le plus dangereux au moins polluant, pour prioriser la valorisation qui compte.</p>
+      </div>
+      <button class="btn btn-primary" id="toggle-form-btn">➕ Publier une annonce</button>
+    </div>
+
+    <div class="card mt-16" id="new-listing-card" style="display:none">
+      <div class="card-title">Nouvelle annonce</div>
+      <form id="listing-form">
+        <div class="grid-2">
+          <div class="field">
+            <label for="l-categorie">Catégorie</label>
+            <select id="l-categorie" required></select>
+          </div>
+          <div class="field">
+            <label for="l-titre">Titre de l'annonce</label>
+            <input type="text" id="l-titre" required placeholder="Ex. Lot de bouteilles PET">
+          </div>
+        </div>
+        <div class="field">
+          <label for="l-description">Description</label>
+          <textarea id="l-description" placeholder="État, conditionnement, disponibilité..."></textarea>
+        </div>
+        <div class="grid-2">
+          <div class="field">
+            <label for="l-quantite">Quantité (kg)</label>
+            <input type="number" id="l-quantite" min="1" value="10" required>
+          </div>
+          <div class="field">
+            <label for="l-prix">Prix (DT)</label>
+            <input type="number" id="l-prix" min="1" value="10" required>
+          </div>
+        </div>
+        <button type="submit" class="btn btn-primary">Publier</button>
+      </form>
+    </div>
+
+    <div class="category-tabs" id="category-tabs"></div>
+    <div id="listings-container"></div>
+  </div>
+</main>
+
+<script src="assets/js/util.js"></script>
+<script src="assets/js/db.js"></script>
+<script src="assets/js/auth.js"></script>
+<script src="assets/js/ai.js"></script>
+<script>
+  const user = requireAuth();
+  initAppNavbar("marketplace");
+
+  const catSelect = document.getElementById("l-categorie");
+  catSelect.innerHTML = CATEGORIES.map((c) => `<option value="${c.id}">${c.icon} ${c.label}</option>`).join("");
+
+  let activeCategory = "all";
+
+  const tabsEl = document.getElementById("category-tabs");
+  function renderTabs() {
+    const listings = DB.getListings();
+    const countAll = listings.length;
+    const tabs = [{ id: "all", label: "Toutes catégories", icon: "🗂️" }, ...CATEGORIES];
+    tabsEl.innerHTML = tabs.map((c) => {
+      const count = c.id === "all" ? countAll : listings.filter((l) => l.categorie === c.id).length;
+      return `<div class="category-tab ${activeCategory === c.id ? "active" : ""}" data-id="${c.id}">
+        ${c.icon} ${c.label} <span class="badge badge-soft">${count}</span>
+      </div>`;
+    }).join("");
+    tabsEl.querySelectorAll(".category-tab").forEach((tab) => {
+      tab.addEventListener("click", () => { activeCategory = tab.dataset.id; renderTabs(); renderListings(); });
+    });
+  }
+
+  function renderListings() {
+    const container = document.getElementById("listings-container");
+    const listings = DB.getListings()
+      .filter((l) => activeCategory === "all" || l.categorie === activeCategory)
+      .sort((a, b) => DANGER_RANK[b.dangerNiveau] - DANGER_RANK[a.dangerNiveau] || new Date(b.dateCreation) - new Date(a.dateCreation));
+
+    if (listings.length === 0) {
+      container.innerHTML = `<div class="empty-state">Aucune annonce dans cette catégorie pour le moment.</div>`;
+      return;
+    }
+
+    container.innerHTML = `<div class="listing-grid">${listings.map((l) => {
+      const c = getCategory(l.categorie);
+      const meta = DANGER_META[l.dangerNiveau];
+      const seller = DB.getUsers().find((u) => u.id === l.userId);
+      return `<div class="listing-card">
+        <div class="listing-thumb">${c.icon}</div>
+        <div class="listing-body">
+          <div class="flex between center-y">
+            <span class="badge ${meta.badge}">${meta.icon} ${meta.label}</span>
+            <span class="small text-muted">${formatDate(l.dateCreation)}</span>
+          </div>
+          <div class="listing-title">${escapeHtml(l.titre)}</div>
+          <p class="small text-muted mt-0">${escapeHtml(l.description || "")}</p>
+          <div class="small text-muted">Quantité : ${l.quantiteKg} kg · Vendeur : ${seller ? escapeHtml(seller.nom) : "—"}</div>
+          <div class="listing-price">${l.prix} DT</div>
+        </div>
+        <div class="listing-footer">
+          <span class="small text-muted">CO2 évitable : ${estimateCo2(l.categorie, l.quantiteKg)} kg</span>
+          <button class="btn btn-outline btn-sm" onclick="contactSeller('${l.id}')">Contacter</button>
+        </div>
+      </div>`;
+    }).join("")}</div>`;
+  }
+
+  function contactSeller(listingId) {
+    toast("Mise en relation simulée : le vendeur recevra votre demande.");
+  }
+
+  document.getElementById("toggle-form-btn").addEventListener("click", () => {
+    const card = document.getElementById("new-listing-card");
+    card.style.display = card.style.display === "none" ? "block" : "none";
+  });
+
+  document.getElementById("listing-form").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const catId = catSelect.value;
+    const c = getCategory(catId);
+    DB.addListing({
+      id: uid("lst"),
+      userId: user.id,
+      categorie: catId,
+      titre: document.getElementById("l-titre").value.trim(),
+      description: document.getElementById("l-description").value.trim(),
+      quantiteKg: Number(document.getElementById("l-quantite").value),
+      prix: Number(document.getElementById("l-prix").value),
+      dangerNiveau: c.danger,
+      dateCreation: new Date().toISOString(),
+    });
+    e.target.reset();
+    document.getElementById("new-listing-card").style.display = "none";
+    toast("Annonce publiée !");
+    renderTabs();
+    renderListings();
+  });
+
+  renderTabs();
+  renderListings();
+</script>
+</body>
+</html>

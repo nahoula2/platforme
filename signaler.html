@@ -1,0 +1,204 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Signaler un déchet — Recyclis</title>
+<link rel="icon" href="assets/img/logo.png">
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<link rel="stylesheet" href="assets/css/style.css">
+</head>
+<body>
+
+<header class="navbar"><div id="navbar-root"></div></header>
+
+<main class="app">
+  <div class="container">
+    <div class="page-header">
+      <h1>📍 Signaler un déchet</h1>
+      <p>Décrivez le déchet et placez-le sur la carte. L'assistant IA estime immédiatement son niveau de danger et le CO2 qu'il permettrait d'éviter.</p>
+    </div>
+
+    <div class="grid-2">
+      <div class="card">
+        <form id="signal-form">
+          <div class="field">
+            <label for="categorie">Catégorie de déchet</label>
+            <select id="categorie" required></select>
+          </div>
+
+          <div class="field">
+            <label for="quantite">Quantité estimée (kg)</label>
+            <div class="input-range">
+              <input type="range" id="quantite" min="1" max="200" value="10">
+              <output id="quantite-out">10 kg</output>
+            </div>
+          </div>
+
+          <div class="field">
+            <label for="description">Description</label>
+            <textarea id="description" placeholder="Ex. Trois batteries de voiture déposées près du parking..."></textarea>
+          </div>
+
+          <div class="field">
+            <label for="photo">Photo (optionnelle)</label>
+            <input type="file" id="photo" accept="image/*">
+            <div class="hint">L'image est redimensionnée automatiquement côté navigateur (Green IT : moins de stockage, moins de bande passante).</div>
+          </div>
+
+          <div class="field">
+            <label for="prix">Prix de vente (DT)</label>
+            <input type="number" id="prix" min="0" step="1" value="0">
+            <div class="hint">Laissez 0 si vous ne souhaitez pas le vendre. Un prix &gt; 0 publie automatiquement une annonce sur la marketplace.</div>
+          </div>
+
+          <div class="field">
+            <label>Localisation</label>
+            <div class="flex gap-8 mt-8">
+              <button type="button" class="btn btn-outline btn-sm" id="locate-btn">📡 Utiliser ma position</button>
+              <span class="small text-muted" id="loc-status" style="align-self:center">Ou cliquez sur la carte ci-dessous</span>
+            </div>
+          </div>
+
+          <div id="map-picker"></div>
+
+          <button type="submit" class="btn btn-primary btn-block mt-16">Envoyer le signalement</button>
+        </form>
+      </div>
+
+      <div>
+        <div class="ai-box">
+          <span class="ai-tag">🤖 Analyse IA en direct</span>
+          <p id="live-tip">Choisissez une catégorie pour voir l'analyse.</p>
+        </div>
+
+        <div class="card mt-16">
+          <div class="card-title">Estimation</div>
+          <div class="stat-grid" style="grid-template-columns:1fr 1fr">
+            <div class="stat-tile">
+              <div class="label">Niveau de danger</div>
+              <div class="value" id="live-danger" style="font-size:1.1rem">—</div>
+            </div>
+            <div class="stat-tile">
+              <div class="label">CO2 évité estimé</div>
+              <div class="value green" id="live-co2">0 kg</div>
+            </div>
+          </div>
+          <div class="stat-tile mt-16">
+            <div class="label">Score prévisionnel après envoi</div>
+            <div class="value" id="live-score">0/100</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</main>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="assets/js/util.js"></script>
+<script src="assets/js/db.js"></script>
+<script src="assets/js/auth.js"></script>
+<script src="assets/js/ai.js"></script>
+<script>
+  const user = requireAuth();
+  initAppNavbar("signaler");
+
+  const select = document.getElementById("categorie");
+  select.innerHTML = CATEGORIES.map((c) => `<option value="${c.id}">${c.icon} ${c.label}</option>`).join("");
+
+  const TUNIS = { lat: 36.8065, lng: 10.1815 };
+  const map = L.map("map-picker").setView([TUNIS.lat, TUNIS.lng], 12);
+  L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+    attribution: "&copy; OpenStreetMap contributors",
+    maxZoom: 18,
+  }).addTo(map);
+
+  let marker = L.marker([TUNIS.lat, TUNIS.lng], { draggable: true }).addTo(map);
+  let selectedLatLng = TUNIS;
+  marker.on("dragend", () => { selectedLatLng = marker.getLatLng(); });
+  map.on("click", (e) => {
+    selectedLatLng = e.latlng;
+    marker.setLatLng(e.latlng);
+  });
+
+  document.getElementById("locate-btn").addEventListener("click", () => {
+    if (!navigator.geolocation) { toast("Géolocalisation non disponible", "error"); return; }
+    document.getElementById("loc-status").textContent = "Localisation en cours…";
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        selectedLatLng = { lat: pos.coords.latitude, lng: pos.coords.longitude };
+        marker.setLatLng(selectedLatLng);
+        map.setView(selectedLatLng, 15);
+        document.getElementById("loc-status").textContent = "Position détectée ✅";
+      },
+      () => { document.getElementById("loc-status").textContent = "Position refusée, cliquez sur la carte."; }
+    );
+  });
+
+  const quantiteInput = document.getElementById("quantite");
+  const quantiteOut = document.getElementById("quantite-out");
+
+  function refreshLiveAnalysis() {
+    const catId = select.value;
+    const qte = Number(quantiteInput.value);
+    const c = getCategory(catId);
+    const meta = DANGER_META[c.danger];
+
+    quantiteOut.textContent = `${qte} kg`;
+    document.getElementById("live-tip").textContent = getAiTip(catId);
+    document.getElementById("live-danger").innerHTML = `<span class="badge ${meta.badge}">${meta.icon} ${meta.label}</span>`;
+    document.getElementById("live-co2").textContent = `${estimateCo2(catId, qte)} kg`;
+    document.getElementById("live-score").textContent = `${predictScoreWithNew(user.id, catId, qte)}/100`;
+  }
+  select.addEventListener("change", refreshLiveAnalysis);
+  quantiteInput.addEventListener("input", refreshLiveAnalysis);
+  refreshLiveAnalysis();
+
+  document.getElementById("signal-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const catId = select.value;
+    const qte = Number(quantiteInput.value);
+    const c = getCategory(catId);
+    const photoFile = document.getElementById("photo").files[0];
+    const photo = await resizeImage(photoFile, 480);
+    const prix = Number(document.getElementById("prix").value) || 0;
+    const description = document.getElementById("description").value.trim();
+    const now = new Date().toISOString();
+
+    DB.addSignalement({
+      id: uid("sig"),
+      userId: user.id,
+      categorie: catId,
+      quantiteKg: qte,
+      prix: prix > 0 ? prix : null,
+      lat: selectedLatLng.lat,
+      lng: selectedLatLng.lng,
+      adresse: "Position sélectionnée",
+      description,
+      photo,
+      statut: "en_attente",
+      dangerNiveau: c.danger,
+      co2Estime: estimateCo2(catId, qte),
+      dateCreation: now,
+    });
+
+    if (prix > 0) {
+      DB.addListing({
+        id: uid("lst"),
+        userId: user.id,
+        categorie: catId,
+        titre: `${c.icon} ${c.label} (${qte} kg)`,
+        description: description || "Publié depuis un signalement.",
+        quantiteKg: qte,
+        prix,
+        dangerNiveau: c.danger,
+        dateCreation: now,
+      });
+    }
+
+    toast(prix > 0 ? "Signalement envoyé et annonce publiée !" : "Signalement envoyé avec succès !");
+    setTimeout(() => { location.href = "carte.html"; }, 900);
+  });
+</script>
+</body>
+</html>

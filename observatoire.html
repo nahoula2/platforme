@@ -1,0 +1,287 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Observatoire — Recyclis</title>
+<link rel="icon" href="assets/img/logo.png">
+<link rel="stylesheet" href="assets/css/style.css">
+<style>
+  /* Jeton de couleurs dédiés aux graphiques (palette validée, cf. skill dataviz) */
+  .viz-root {
+    --surface-1: #fcfcfb;
+    --text-primary: #0b0b0b;
+    --text-secondary: #52514e;
+    --muted: #898781;
+    --gridline: #e1e0d9;
+    --baseline: #c3c2b7;
+    --series-aqua: #1baf7a;
+    --status-critical: #d03b3b;
+    --status-serious: #ec835a;
+    --status-warning: #d98a00;
+    --status-good: #0ca30c;
+  }
+  .chart-card { background: var(--surface-1); }
+  .chart-card svg { width: 100%; height: auto; display: block; overflow: visible; }
+  .chart-tooltip {
+    position: fixed; pointer-events: none; background: #14262b; color: #fff;
+    padding: 7px 11px; border-radius: 8px; font-size: .78rem; box-shadow: var(--shadow-lg);
+    opacity: 0; transition: opacity .1s ease; z-index: 100; white-space: nowrap;
+  }
+  .chart-tooltip.show { opacity: 1; }
+  .bar-rect { cursor: pointer; }
+  .table-toggle-wrap { margin-top: 10px; }
+  .chart-table { display: none; margin-top: 14px; }
+  .chart-table.show { display: block; }
+  .leader-bar-track { background: #eef4f0; border-radius: 6px; height: 8px; width: 100%; overflow: hidden; }
+  .leader-bar-fill { background: linear-gradient(90deg, var(--brand-green), var(--brand-green-light)); height: 100%; }
+</style>
+</head>
+<body class="viz-root">
+
+<header class="navbar"><div id="navbar-root"></div></header>
+
+<main class="app">
+  <div class="container">
+    <div class="page-header">
+      <h1>📊 Observatoire vert</h1>
+      <p>Vue d'ensemble de l'impact collectif généré par la communauté Recyclis.</p>
+    </div>
+
+    <div class="stat-grid">
+      <div class="stat-tile"><div class="label">CO2 évité (communauté)</div><div class="value green" id="s-co2">0 kg</div></div>
+      <div class="stat-tile"><div class="label">Score vert moyen</div><div class="value" id="s-score">0/100</div></div>
+      <div class="stat-tile"><div class="label">Déchets traités</div><div class="value" id="s-kg">0 kg</div></div>
+      <div class="stat-tile"><div class="label">Utilisateurs actifs</div><div class="value" id="s-users">0</div></div>
+    </div>
+
+    <div class="grid-2 mt-16">
+      <div class="card chart-card">
+        <div class="card-title">Volume par catégorie (kg) — couleur = niveau de danger</div>
+        <div id="bar-chart"></div>
+        <div class="map-legend">
+          <span><span class="dot" style="background:#d03b3b"></span>Très dangereux</span>
+          <span><span class="dot" style="background:#ec835a"></span>Dangereux</span>
+          <span><span class="dot" style="background:#d98a00"></span>Modéré</span>
+          <span><span class="dot" style="background:#0ca30c"></span>Faible impact</span>
+        </div>
+        <div class="table-toggle-wrap">
+          <button class="btn btn-outline btn-sm" data-toggle="bar-table">Afficher les données en tableau</button>
+          <div class="chart-table" id="bar-table"></div>
+        </div>
+      </div>
+
+      <div class="card chart-card">
+        <div class="card-title">CO2 cumulé — 14 derniers jours</div>
+        <div id="line-chart"></div>
+        <div class="table-toggle-wrap">
+          <button class="btn btn-outline btn-sm" data-toggle="line-table">Afficher les données en tableau</button>
+          <div class="chart-table" id="line-table"></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="card mt-24">
+      <div class="card-title">🏆 Classement des contributeurs</div>
+      <div id="leaderboard"></div>
+    </div>
+  </div>
+</main>
+
+<div class="chart-tooltip" id="chart-tooltip"></div>
+
+<script src="assets/js/util.js"></script>
+<script src="assets/js/db.js"></script>
+<script src="assets/js/auth.js"></script>
+<script src="assets/js/ai.js"></script>
+<script>
+  const user = requireAuth();
+  initAppNavbar("observatoire");
+
+  const signalements = DB.getSignalements();
+  const users = DB.getUsers();
+  const tooltip = document.getElementById("chart-tooltip");
+
+  function showTooltip(evt, html) {
+    tooltip.innerHTML = html;
+    tooltip.style.left = evt.clientX + 14 + "px";
+    tooltip.style.top = evt.clientY + 14 + "px";
+    tooltip.classList.add("show");
+  }
+  function hideTooltip() { tooltip.classList.remove("show"); }
+
+  document.querySelectorAll("[data-toggle]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const el = document.getElementById(btn.dataset.toggle);
+      el.classList.toggle("show");
+      btn.textContent = el.classList.contains("show") ? "Masquer le tableau" : "Afficher les données en tableau";
+    });
+  });
+
+  /* ---------------- Stat tiles ---------------- */
+  document.getElementById("s-co2").textContent = `${totalCo2Saved()} kg`;
+  document.getElementById("s-kg").textContent = `${Math.round(signalements.reduce((s, x) => s + x.quantiteKg, 0))} kg`;
+  document.getElementById("s-users").textContent = users.length;
+  const avgScore = Math.round(users.reduce((s, u) => s + computeGreenScore(u.id), 0) / Math.max(1, users.length));
+  document.getElementById("s-score").textContent = `${avgScore}/100`;
+
+  /* ---------------- Bar chart : volume par catégorie ---------------- */
+  (function renderBarChart() {
+    const data = CATEGORIES.map((c) => ({
+      cat: c,
+      kg: signalements.filter((s) => s.categorie === c.id).reduce((s, x) => s + x.quantiteKg, 0),
+      count: signalements.filter((s) => s.categorie === c.id).length,
+    }));
+    const maxVal = Math.max(10, ...data.map((d) => d.kg));
+    const W = 760, H = 300, marginL = 36, marginB = 42, marginT = 16, marginR = 10;
+    const chartW = W - marginL - marginR, chartH = H - marginT - marginB;
+    const n = data.length, gap = 6;
+    const barW = (chartW - gap * (n - 1)) / n;
+
+    let gridSvg = "";
+    [0, .25, .5, .75, 1].forEach((f) => {
+      const y = marginT + chartH * (1 - f);
+      gridSvg += `<line x1="${marginL}" y1="${y}" x2="${W - marginR}" y2="${y}" stroke="var(--gridline)" stroke-width="1"/>`;
+      gridSvg += `<text x="${marginL - 8}" y="${y + 3}" font-size="10" fill="var(--muted)" text-anchor="end">${Math.round(maxVal * f)}</text>`;
+    });
+
+    const sortedByKg = [...data].sort((a, b) => b.kg - a.kg);
+    const top3 = new Set(sortedByKg.slice(0, 3).map((d) => d.cat.id));
+
+    let bars = "";
+    data.forEach((d, i) => {
+      const x = marginL + i * (barW + gap);
+      const h = (d.kg / maxVal) * chartH;
+      const y = marginT + chartH - h;
+      const r = 4;
+      const color = DANGER_META[d.cat.danger].hex;
+      const path = h > r
+        ? `M${x},${marginT + chartH} L${x},${y + r} Q${x},${y} ${x + r},${y} L${x + barW - r},${y} Q${x + barW},${y} ${x + barW},${y + r} L${x + barW},${marginT + chartH} Z`
+        : `M${x},${marginT + chartH} L${x},${y} L${x + barW},${y} L${x + barW},${marginT + chartH} Z`;
+      bars += `<path class="bar-rect" data-i="${i}" d="${path}" fill="${color}"/>`;
+      if (top3.has(d.cat.id)) {
+        bars += `<text x="${x + barW / 2}" y="${y - 6}" font-size="10.5" font-weight="700" fill="var(--text-primary)" text-anchor="middle">${Math.round(d.kg)}</text>`;
+      }
+      bars += `<text x="${x + barW / 2}" y="${H - marginB + 18}" font-size="13" text-anchor="middle">${d.cat.icon}</text>`;
+    });
+
+    document.getElementById("bar-chart").innerHTML =
+      `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Volume de déchets par catégorie">${gridSvg}${bars}</svg>`;
+
+    document.querySelectorAll("#bar-chart .bar-rect").forEach((el) => {
+      el.addEventListener("mousemove", (e) => {
+        const d = data[Number(el.dataset.i)];
+        showTooltip(e, `<strong>${d.cat.icon} ${d.cat.label}</strong><br>${Math.round(d.kg)} kg · ${d.count} signalement(s)`);
+      });
+      el.addEventListener("mouseleave", hideTooltip);
+    });
+
+    document.getElementById("bar-table").innerHTML = `<table class="simple">
+      <thead><tr><th>Catégorie</th><th>Danger</th><th>Volume (kg)</th><th>Signalements</th></tr></thead>
+      <tbody>${data.map((d) => `<tr><td>${d.cat.icon} ${d.cat.label}</td><td><span class="badge ${DANGER_META[d.cat.danger].badge}">${DANGER_META[d.cat.danger].label}</span></td><td>${Math.round(d.kg)}</td><td>${d.count}</td></tr>`).join("")}</tbody>
+    </table>`;
+  })();
+
+  /* ---------------- Line chart : CO2 cumulé 14 jours ---------------- */
+  (function renderLineChart() {
+    const days = [];
+    for (let i = 13; i >= 0; i--) {
+      const d = new Date();
+      d.setHours(0, 0, 0, 0);
+      d.setDate(d.getDate() - i);
+      days.push(d);
+    }
+    let cumulative = 0;
+    const points = days.map((day) => {
+      const dayKey = day.toDateString();
+      const co2Today = signalements
+        .filter((s) => new Date(s.dateCreation).toDateString() === dayKey)
+        .reduce((s, x) => s + x.co2Estime, 0);
+      cumulative += co2Today;
+      return { date: day, value: Math.round(cumulative * 10) / 10 };
+    });
+
+    const W = 760, H = 260, marginL = 40, marginB = 30, marginT = 20, marginR = 60;
+    const chartW = W - marginL - marginR, chartH = H - marginT - marginB;
+    const maxVal = Math.max(10, ...points.map((p) => p.value));
+    const stepX = chartW / (points.length - 1);
+
+    const xy = (p, i) => [marginL + i * stepX, marginT + chartH - (p.value / maxVal) * chartH];
+
+    let gridSvg = "";
+    [0, .5, 1].forEach((f) => {
+      const y = marginT + chartH * (1 - f);
+      gridSvg += `<line x1="${marginL}" y1="${y}" x2="${W - marginR}" y2="${y}" stroke="var(--gridline)" stroke-width="1"/>`;
+      gridSvg += `<text x="${marginL - 8}" y="${y + 3}" font-size="10" fill="var(--muted)" text-anchor="end">${Math.round(maxVal * f)}</text>`;
+    });
+
+    const linePath = points.map((p, i) => { const [x, y] = xy(p, i); return `${i === 0 ? "M" : "L"}${x},${y}`; }).join(" ");
+    const [lastX, lastY] = xy(points[points.length - 1], points.length - 1);
+    const [firstX] = xy(points[0], 0);
+    const areaPath = `${linePath} L${lastX},${marginT + chartH} L${firstX},${marginT + chartH} Z`;
+
+    const svg = `
+      <svg viewBox="0 0 ${W} ${H}" role="img" aria-label="CO2 cumulé sur 14 jours" id="line-svg">
+        <defs>
+          <linearGradient id="areaGrad" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="var(--series-aqua)" stop-opacity="0.22"/>
+            <stop offset="100%" stop-color="var(--series-aqua)" stop-opacity="0"/>
+          </linearGradient>
+        </defs>
+        ${gridSvg}
+        <path d="${areaPath}" fill="url(#areaGrad)" stroke="none"/>
+        <path d="${linePath}" fill="none" stroke="var(--series-aqua)" stroke-width="2" stroke-linecap="round"/>
+        <circle cx="${lastX}" cy="${lastY}" r="4.5" fill="var(--series-aqua)"/>
+        <text x="${lastX + 8}" y="${lastY - 6}" font-size="11" font-weight="700" fill="var(--text-primary)">${points[points.length - 1].value} kg</text>
+        <line id="crosshair" x1="0" y1="${marginT}" x2="0" y2="${marginT + chartH}" stroke="var(--baseline)" stroke-width="1" style="display:none"/>
+        <circle id="crosshair-dot" r="5" fill="var(--series-aqua)" style="display:none"/>
+      </svg>`;
+    document.getElementById("line-chart").innerHTML = svg;
+
+    const svgEl = document.getElementById("line-svg");
+    const crosshair = document.getElementById("crosshair");
+    const crosshairDot = document.getElementById("crosshair-dot");
+    svgEl.addEventListener("mousemove", (e) => {
+      const rect = svgEl.getBoundingClientRect();
+      const relX = ((e.clientX - rect.left) / rect.width) * W;
+      let idx = Math.round((relX - marginL) / stepX);
+      idx = Math.max(0, Math.min(points.length - 1, idx));
+      const [x, y] = xy(points[idx], idx);
+      crosshair.setAttribute("x1", x); crosshair.setAttribute("x2", x); crosshair.style.display = "block";
+      crosshairDot.setAttribute("cx", x); crosshairDot.setAttribute("cy", y); crosshairDot.style.display = "block";
+      showTooltip(e, `<strong>${points[idx].date.toLocaleDateString("fr-FR", { day: "2-digit", month: "short" })}</strong><br>${points[idx].value} kg CO2 cumulés`);
+    });
+    svgEl.addEventListener("mouseleave", () => {
+      crosshair.style.display = "none"; crosshairDot.style.display = "none"; hideTooltip();
+    });
+
+    document.getElementById("line-table").innerHTML = `<table class="simple">
+      <thead><tr><th>Date</th><th>CO2 cumulé (kg)</th></tr></thead>
+      <tbody>${points.map((p) => `<tr><td>${p.date.toLocaleDateString("fr-FR")}</td><td>${p.value}</td></tr>`).join("")}</tbody>
+    </table>`;
+  })();
+
+  /* ---------------- Leaderboard ---------------- */
+  (function renderLeaderboard() {
+    const ranked = users.map((u) => ({ u, score: computeGreenScore(u.id), co2: totalCo2Saved(u.id) }))
+      .sort((a, b) => b.score - a.score);
+    const maxScore = Math.max(1, ...ranked.map((r) => r.score));
+    document.getElementById("leaderboard").innerHTML = `<table class="simple">
+      <thead><tr><th>#</th><th>Utilisateur</th><th>Ville</th><th>Score vert</th><th>CO2 évité</th></tr></thead>
+      <tbody>${ranked.map((r, i) => `<tr>
+        <td>${i + 1}</td>
+        <td>${escapeHtml(r.u.nom)}${r.u.id === user.id ? " <span class='badge badge-soft'>vous</span>" : ""}</td>
+        <td>${escapeHtml(r.u.ville || "—")}</td>
+        <td style="min-width:160px">
+          <div class="flex center-y gap-8">
+            <div class="leader-bar-track" style="max-width:100px"><div class="leader-bar-fill" style="width:${(r.score / maxScore) * 100}%"></div></div>
+            <span>${r.score}/100</span>
+          </div>
+        </td>
+        <td>${r.co2} kg</td>
+      </tr>`).join("")}</tbody>
+    </table>`;
+  })();
+</script>
+</body>
+</html>

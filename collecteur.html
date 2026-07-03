@@ -1,0 +1,215 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Missions collecteur — Recyclis</title>
+<link rel="icon" href="assets/img/logo.png">
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<link rel="stylesheet" href="assets/css/style.css">
+</head>
+<body>
+
+<header class="navbar"><div id="navbar-root"></div></header>
+
+<main class="app">
+  <div class="container">
+    <div class="page-header">
+      <h1>🚚 Missions disponibles</h1>
+      <p>Positionnez-vous, filtrez par type de déchet et distance, puis acceptez les missions les plus proches. Pilote actif sur la région de Sfax.</p>
+    </div>
+
+    <div class="card">
+      <div class="flex between center-y" style="flex-wrap:wrap;gap:12px">
+        <div>
+          <div class="small text-muted">Votre position</div>
+          <div id="pos-label" style="font-weight:700">—</div>
+        </div>
+        <button class="btn btn-outline btn-sm" id="locate-btn">📡 Utiliser ma position</button>
+      </div>
+
+      <div class="field mt-16">
+        <label>Types de déchet à filtrer</label>
+        <div class="filter-bar" id="type-filters"></div>
+      </div>
+
+      <div class="field">
+        <label for="distance">Distance maximale</label>
+        <div class="input-range">
+          <input type="range" id="distance" min="1" max="100" value="20">
+          <output id="distance-out">20 km</output>
+        </div>
+      </div>
+    </div>
+
+    <div class="map-wrap mt-16">
+      <div id="map"></div>
+      <div class="map-legend">
+        <span><span class="dot" style="background:#2a78d6"></span>Votre position</span>
+        <span><span class="dot" style="background:#d03b3b"></span>Très dangereux</span>
+        <span><span class="dot" style="background:#ec835a"></span>Dangereux</span>
+        <span><span class="dot" style="background:#d98a00"></span>Modéré</span>
+        <span><span class="dot" style="background:#0ca30c"></span>Faible impact</span>
+      </div>
+    </div>
+
+    <div class="card mt-24">
+      <div class="card-title">📋 Missions triées par proximité</div>
+      <div id="missions-list"></div>
+    </div>
+
+    <div class="card mt-24">
+      <div class="card-title">🤝 Mes missions acceptées</div>
+      <div id="my-missions-list"></div>
+    </div>
+  </div>
+</main>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="assets/js/util.js"></script>
+<script src="assets/js/db.js"></script>
+<script src="assets/js/auth.js"></script>
+<script src="assets/js/ai.js"></script>
+<script>
+  const user = requireRole(["collecteur"]);
+  initAppNavbar("collecteur");
+
+  let position = user.position || { lat: 34.7398, lng: 10.7600 };
+  let activeCats = new Set(CATEGORIES.map((c) => c.id));
+  let maxDistance = 20;
+
+  const map = L.map("map").setView([position.lat, position.lng], 11);
+  L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+    attribution: "&copy; OpenStreetMap contributors",
+    maxZoom: 18,
+  }).addTo(map);
+
+  let positionMarker = L.circleMarker([position.lat, position.lng], {
+    radius: 10, color: "#fff", weight: 2, fillColor: "#2a78d6", fillOpacity: 1,
+  }).addTo(map).bindPopup("Votre position");
+  let missionMarkers = [];
+
+  function updatePosLabel() {
+    document.getElementById("pos-label").textContent = `${position.lat.toFixed(4)}, ${position.lng.toFixed(4)} (${user.ville || "Sfax"})`;
+  }
+  updatePosLabel();
+
+  document.getElementById("locate-btn").addEventListener("click", () => {
+    if (!navigator.geolocation) { toast("Géolocalisation non disponible", "error"); return; }
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        position = { lat: pos.coords.latitude, lng: pos.coords.longitude };
+        positionMarker.setLatLng(position);
+        map.setView(position, 12);
+        DB.updateUser(user.id, { position });
+        updatePosLabel();
+        render();
+        toast("Position mise à jour");
+      },
+      () => toast("Position refusée par le navigateur", "error")
+    );
+  });
+
+  const typeFilters = document.getElementById("type-filters");
+  typeFilters.innerHTML = CATEGORIES.map((c) =>
+    `<div class="chip active" data-id="${c.id}">${c.icon} ${c.label}</div>`
+  ).join("");
+  typeFilters.querySelectorAll(".chip").forEach((chip) => {
+    chip.addEventListener("click", () => {
+      const id = chip.dataset.id;
+      chip.classList.toggle("active");
+      if (activeCats.has(id)) activeCats.delete(id); else activeCats.add(id);
+      render();
+    });
+  });
+
+  const distanceInput = document.getElementById("distance");
+  const distanceOut = document.getElementById("distance-out");
+  distanceInput.addEventListener("input", () => {
+    maxDistance = Number(distanceInput.value);
+    distanceOut.textContent = `${maxDistance} km`;
+    render();
+  });
+
+  function acceptMission(id) {
+    DB.updateSignalement(id, { statut: "accepte", collecteurId: user.id });
+    toast("Mission acceptée !");
+    render();
+  }
+
+  function completeMission(id) {
+    DB.updateSignalement(id, { statut: "collecte" });
+    toast("Mission marquée comme collectée !");
+    render();
+  }
+
+  function render() {
+    missionMarkers.forEach((m) => map.removeLayer(m));
+    missionMarkers = [];
+    positionMarker.setLatLng(position);
+
+    const available = DB.getSignalements()
+      .filter((s) => s.statut === "en_attente" && activeCats.has(s.categorie))
+      .map((s) => ({ ...s, distance: distanceKm(position.lat, position.lng, s.lat, s.lng) }))
+      .filter((s) => s.distance <= maxDistance)
+      .sort((a, b) => a.distance - b.distance);
+
+    available.forEach((s) => {
+      const c = getCategory(s.categorie);
+      const color = DANGER_META[s.dangerNiveau].hex;
+      const marker = L.circleMarker([s.lat, s.lng], {
+        radius: 8, color: "#fff", weight: 2, fillColor: color, fillOpacity: 0.9,
+      }).addTo(map);
+      marker.bindPopup(`<strong>${c.icon} ${c.label}</strong><br>${s.quantiteKg} kg · ${s.distance.toFixed(1)} km<br>${escapeHtml(s.adresse || "")}`);
+      missionMarkers.push(marker);
+    });
+
+    const listEl = document.getElementById("missions-list");
+    if (available.length === 0) {
+      listEl.innerHTML = `<div class="empty-state">Aucune mission disponible avec ces filtres. Élargissez la distance ou les catégories.</div>`;
+    } else {
+      listEl.innerHTML = `<table class="simple">
+        <thead><tr><th>Catégorie</th><th>Quantité</th><th>Danger</th><th>Zone</th><th>Distance</th><th></th></tr></thead>
+        <tbody>
+          ${available.map((s) => {
+            const c = getCategory(s.categorie);
+            const dMeta = DANGER_META[s.dangerNiveau];
+            return `<tr>
+              <td>${c.icon} ${c.label}</td>
+              <td>${s.quantiteKg} kg</td>
+              <td><span class="badge ${dMeta.badge}">${dMeta.icon} ${dMeta.label}</span></td>
+              <td>${escapeHtml(s.adresse || "—")}</td>
+              <td>${s.distance.toFixed(1)} km</td>
+              <td><button class="btn btn-primary btn-sm" onclick="acceptMission('${s.id}')">Accepter</button></td>
+            </tr>`;
+          }).join("")}
+        </tbody>
+      </table>`;
+    }
+
+    const mine = DB.getSignalements().filter((s) => s.collecteurId === user.id && s.statut === "accepte");
+    const myListEl = document.getElementById("my-missions-list");
+    if (mine.length === 0) {
+      myListEl.innerHTML = `<div class="empty-state">Aucune mission acceptée pour le moment.</div>`;
+    } else {
+      myListEl.innerHTML = `<table class="simple">
+        <thead><tr><th>Catégorie</th><th>Quantité</th><th>Zone</th><th></th></tr></thead>
+        <tbody>
+          ${mine.map((s) => {
+            const c = getCategory(s.categorie);
+            return `<tr>
+              <td>${c.icon} ${c.label}</td>
+              <td>${s.quantiteKg} kg</td>
+              <td>${escapeHtml(s.adresse || "—")}</td>
+              <td><button class="btn btn-outline btn-sm" onclick="completeMission('${s.id}')">Marquer collecté</button></td>
+            </tr>`;
+          }).join("")}
+        </tbody>
+      </table>`;
+    }
+  }
+
+  render();
+</script>
+</body>
+</html>

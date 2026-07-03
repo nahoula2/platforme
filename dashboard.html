@@ -1,0 +1,251 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Tableau de bord — Recyclis</title>
+<link rel="icon" href="assets/img/logo.png">
+<link rel="stylesheet" href="assets/css/style.css">
+</head>
+<body>
+
+<header class="navbar"><div id="navbar-root"></div></header>
+
+<main class="app">
+  <div class="container">
+    <div class="page-header">
+      <h1>Bonjour <span id="hello-name"></span> 👋 <span id="pro-badge"></span></h1>
+      <p>Voici votre impact environnemental et l'historique de vos collectes.</p>
+    </div>
+
+    <div class="stat-grid">
+      <div class="stat-tile">
+        <div class="label">CO2 évité (cumulé)</div>
+        <div class="value green" id="stat-co2">0 kg de CO2 évités</div>
+        <div class="delta">Impact personnel</div>
+      </div>
+      <div class="stat-tile">
+        <div class="label">Déchets recyclés</div>
+        <div class="value green" id="stat-recycled">0 kg</div>
+        <div class="delta">Poids total valorisé</div>
+      </div>
+      <div class="stat-tile">
+        <div class="label">Signalements</div>
+        <div class="value" id="stat-count">0</div>
+        <div class="delta">Déchets déclarés</div>
+      </div>
+      <div class="stat-tile">
+        <div class="label">Collectés</div>
+        <div class="value" id="stat-valorise">0</div>
+        <div class="delta">Statut « collecté »</div>
+      </div>
+      <div class="stat-tile" id="tile-savings" style="display:none">
+        <div class="label">Recyclé ce mois</div>
+        <div class="value green" id="stat-savings">0 kg</div>
+        <div class="delta" id="stat-savings-delta">—</div>
+      </div>
+    </div>
+
+    <div class="card mt-16">
+      <div class="card-title">📦 Historique des collectes par matériau</div>
+      <div id="historique-table"></div>
+    </div>
+
+    <div class="grid-2 mt-16" id="hotel-section" style="display:none">
+      <div class="card">
+        <div class="card-title">🗓️ Planification automatique</div>
+        <p class="small text-muted mt-0">Programmez le passage régulier d'un collecteur sans avoir à signaler chaque déchet manuellement.</p>
+        <div class="flex between center-y mt-16">
+          <div>
+            <div class="small text-muted">Statut</div>
+            <div id="plan-statut" style="font-weight:700"></div>
+          </div>
+          <button class="btn btn-outline btn-sm" id="plan-toggle-btn"></button>
+        </div>
+        <div class="field mt-16">
+          <label for="plan-date">Prochaine collecte prévue</label>
+          <input type="date" id="plan-date">
+        </div>
+        <button class="btn btn-primary btn-sm" id="plan-save-btn">Enregistrer la date</button>
+      </div>
+
+      <div class="card">
+        <div class="card-title">📊 Vos performances vs moyenne du secteur hôtelier</div>
+        <div id="benchmark-chart"></div>
+        <div class="map-legend">
+          <span><span class="dot" style="background:#1f8a4c"></span>Hôtel Les Oliviers (vous)</span>
+          <span><span class="dot" style="background:#8aa0ad"></span>Moyenne secteur hôtelier</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="card mt-24">
+      <div class="card-title">🕓 Mes derniers signalements</div>
+      <div id="recent-table"></div>
+    </div>
+  </div>
+</main>
+
+<script src="assets/js/util.js"></script>
+<script src="assets/js/db.js"></script>
+<script src="assets/js/auth.js"></script>
+<script src="assets/js/ai.js"></script>
+<script>
+  const user = requireAuth();
+  initAppNavbar("dashboard");
+  const isPro = user.type === "professionnel";
+  document.getElementById("hello-name").textContent = isPro ? user.nom : user.nom.split(" ")[0];
+  const mine = DB.getSignalements().filter((s) => s.userId === user.id);
+
+  if (isPro) {
+    document.getElementById("pro-badge").innerHTML = `<span class="badge badge-soft">🏨 Compte professionnel</span>`;
+    document.getElementById("tile-savings").style.display = "";
+
+    // Fenêtres glissantes de 30 jours (plus robuste qu'un mois calendaire pour une démo)
+    const kgInWindow = (startDaysAgo, endDaysAgo) => {
+      const now = Date.now(), DAY = 86400000;
+      const start = now - startDaysAgo * DAY, end = now - endDaysAgo * DAY;
+      return mine.filter((s) => s.statut === "collecte" && new Date(s.dateCreation).getTime() >= start && new Date(s.dateCreation).getTime() < end)
+        .reduce((sum, s) => sum + s.quantiteKg, 0);
+    };
+    const thisMonthKg = kgInWindow(30, 0);
+    const lastMonthKg = kgInWindow(60, 30);
+    const deltaPct = lastMonthKg > 0 ? Math.round(((thisMonthKg - lastMonthKg) / lastMonthKg) * 100) : (thisMonthKg > 0 ? 100 : 0);
+
+    document.getElementById("stat-savings").textContent = `${Math.round(thisMonthKg * 10) / 10} kg`;
+    document.getElementById("stat-savings-delta").textContent = `${deltaPct >= 0 ? "+" : ""}${deltaPct}% vs. mois dernier`;
+  }
+  const co2 = totalCo2Saved(user.id);
+  const recycledKg = mine.filter((s) => s.statut === "collecte").reduce((sum, s) => sum + s.quantiteKg, 0);
+
+  document.getElementById("stat-co2").textContent = `${co2} kg de CO2 évités`;
+  document.getElementById("stat-recycled").textContent = `${Math.round(recycledKg * 10) / 10} kg`;
+  document.getElementById("stat-count").textContent = mine.length;
+  document.getElementById("stat-valorise").textContent = mine.filter((s) => s.statut === "collecte").length;
+
+  /* ---------------- Historique des collectes par matériau ---------------- */
+  const historiqueEl = document.getElementById("historique-table");
+  if (mine.length === 0) {
+    historiqueEl.innerHTML = `<div class="empty-state">Aucun historique pour l'instant. <a href="signaler.html">Faites votre premier signalement</a>.</div>`;
+  } else {
+    const parMateriau = {};
+    mine.forEach((s) => {
+      if (!parMateriau[s.categorie]) parMateriau[s.categorie] = { kg: 0, count: 0, lastDate: null, position: "—" };
+      const agg = parMateriau[s.categorie];
+      agg.kg += s.quantiteKg;
+      agg.count += 1;
+      if (!agg.lastDate || new Date(s.dateCreation) > new Date(agg.lastDate)) {
+        agg.lastDate = s.dateCreation;
+        agg.position = s.zone || s.adresse || "—";
+      }
+    });
+    const rows = Object.entries(parMateriau).sort((a, b) => b[1].kg - a[1].kg);
+    historiqueEl.innerHTML = `<table class="simple">
+      <thead><tr><th>Matériau</th><th>Quantité totale</th><th>Position</th><th>Signalements</th></tr></thead>
+      <tbody>
+        ${rows.map(([catId, agg]) => {
+          const c = getCategory(catId);
+          return `<tr>
+            <td>${c.icon} ${c.label}</td>
+            <td>${Math.round(agg.kg * 10) / 10} kg</td>
+            <td>${escapeHtml(agg.position)}</td>
+            <td>${agg.count}</td>
+          </tr>`;
+        }).join("")}
+      </tbody>
+    </table>`;
+  }
+
+  const table = document.getElementById("recent-table");
+  if (mine.length === 0) {
+    table.innerHTML = `<div class="empty-state">Aucun signalement pour l'instant. <a href="signaler.html">Faites votre premier signalement</a>.</div>`;
+  } else {
+    table.innerHTML = `<table class="simple">
+      <thead><tr><th>Date</th><th>Catégorie</th><th>Quantité</th><th>Danger</th><th>Position</th><th>Statut</th></tr></thead>
+      <tbody>
+        ${mine.slice(0, 6).map((s) => {
+          const c = getCategory(s.categorie);
+          const dMeta = DANGER_META[s.dangerNiveau];
+          const sMeta = STATUT_META[s.statut];
+          return `<tr>
+            <td>${formatDate(s.dateCreation)}</td>
+            <td>${c.icon} ${c.label}</td>
+            <td>${s.quantiteKg} kg</td>
+            <td><span class="badge ${dMeta.badge}">${dMeta.icon} ${dMeta.label}</span></td>
+            <td>${escapeHtml(s.zone || s.adresse || "—")}</td>
+            <td><span class="badge ${sMeta.badge}">${sMeta.icon} ${sMeta.label}</span></td>
+          </tr>`;
+        }).join("")}
+      </tbody>
+    </table>`;
+  }
+
+  /* ---------------- Module hôtel : planification + benchmark secteur ---------------- */
+  if (isPro) {
+    document.getElementById("hotel-section").style.display = "";
+    const plan = user.planification || { actif: true, prochaineDate: new Date().toISOString() };
+
+    function renderPlan() {
+      const p = DB.getCurrentUser().planification;
+      document.getElementById("plan-statut").innerHTML = p.actif
+        ? `<span class="badge badge-collected">🟢 Actif</span>`
+        : `<span class="badge badge-pending">⏸️ En pause</span>`;
+      document.getElementById("plan-toggle-btn").textContent = p.actif ? "Mettre en pause" : "Réactiver";
+      document.getElementById("plan-date").value = p.prochaineDate ? p.prochaineDate.slice(0, 10) : "";
+    }
+    renderPlan();
+
+    document.getElementById("plan-toggle-btn").addEventListener("click", () => {
+      const current = DB.getCurrentUser().planification;
+      DB.updateUser(user.id, { planification: { ...current, actif: !current.actif } });
+      renderPlan();
+      toast(DB.getCurrentUser().planification.actif ? "Planification réactivée" : "Planification mise en pause");
+    });
+
+    document.getElementById("plan-save-btn").addEventListener("click", () => {
+      const dateVal = document.getElementById("plan-date").value;
+      if (!dateVal) return;
+      const current = DB.getCurrentUser().planification;
+      DB.updateUser(user.id, { planification: { ...current, prochaineDate: new Date(dateVal).toISOString() } });
+      toast("Prochaine collecte enregistrée");
+    });
+
+    // Moyennes indicatives du secteur hôtelier (kg/mois, estimation illustrative)
+    const SECTOR_AVG = { organique: 130, verre: 90, papier: 70, plastique: 55, huiles: 30, metal: 25 };
+    const hotelTotals = {};
+    mine.forEach((s) => { hotelTotals[s.categorie] = (hotelTotals[s.categorie] || 0) + s.quantiteKg; });
+    const benchCats = Object.keys(SECTOR_AVG).map((id) => getCategory(id));
+
+    const W = 480, H = 260, marginL = 34, marginB = 40, marginT = 16, marginR = 10;
+    const chartW = W - marginL - marginR, chartH = H - marginT - marginB;
+    const maxVal = Math.max(10, ...benchCats.map((c) => Math.max(hotelTotals[c.id] || 0, SECTOR_AVG[c.id])));
+    const n = benchCats.length, groupGap = 18, barGap = 3;
+    const groupW = (chartW - groupGap * (n - 1)) / n;
+    const barW = (groupW - barGap) / 2;
+
+    let gridSvg = "";
+    [0, .5, 1].forEach((f) => {
+      const y = marginT + chartH * (1 - f);
+      gridSvg += `<line x1="${marginL}" y1="${y}" x2="${W - marginR}" y2="${y}" stroke="#e1e0d9" stroke-width="1"/>`;
+    });
+
+    let bars = "";
+    benchCats.forEach((c, i) => {
+      const gx = marginL + i * (groupW + groupGap);
+      const vHotel = hotelTotals[c.id] || 0;
+      const vSector = SECTOR_AVG[c.id];
+      const hHotel = (vHotel / maxVal) * chartH;
+      const hSector = (vSector / maxVal) * chartH;
+      bars += `<rect x="${gx}" y="${marginT + chartH - hHotel}" width="${barW}" height="${hHotel}" rx="3" fill="#1f8a4c"/>`;
+      bars += `<rect x="${gx + barW + barGap}" y="${marginT + chartH - hSector}" width="${barW}" height="${hSector}" rx="3" fill="#8aa0ad"/>`;
+      bars += `<text x="${gx + groupW / 2}" y="${H - marginB + 16}" font-size="11" text-anchor="middle" fill="#5b6b66">${c.icon}</text>`;
+      if (vHotel > 0) bars += `<text x="${gx + barW / 2}" y="${marginT + chartH - hHotel - 5}" font-size="9.5" font-weight="700" text-anchor="middle" fill="#17252b">${Math.round(vHotel)}</text>`;
+      bars += `<text x="${gx + barW + barGap + barW / 2}" y="${marginT + chartH - hSector - 5}" font-size="9.5" text-anchor="middle" fill="#5b6b66">${vSector}</text>`;
+    });
+
+    document.getElementById("benchmark-chart").innerHTML =
+      `<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto" role="img" aria-label="Comparaison avec la moyenne du secteur hôtelier">${gridSvg}${bars}</svg>`;
+  }
+</script>
+</body>
+</html>

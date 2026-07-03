@@ -1,0 +1,157 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Observatoire Recyclis</title>
+<link rel="icon" href="assets/img/logo.png">
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<link rel="stylesheet" href="assets/css/style.css">
+<style>
+  .viz-root { --gridline: #e1e0d9; --muted: #898781; }
+  .zone-bar-track { background: #eef4f0; border-radius: 6px; height: 8px; width: 100%; overflow: hidden; max-width: 110px; }
+  .zone-bar-fill { background: linear-gradient(90deg, var(--brand-green), var(--brand-green-light)); height: 100%; }
+</style>
+</head>
+<body class="viz-root">
+
+<header class="navbar"><div id="navbar-root"></div></header>
+
+<main class="app">
+  <div class="container">
+    <div class="page-header">
+      <h1>🏛️ Observatoire Recyclis</h1>
+      <p>Tableau de bord analytique des flux de recyclage — données anonymisées agrégées, pilote région de Sfax.</p>
+    </div>
+
+    <div class="stat-grid">
+      <div class="stat-tile"><div class="label">Volumes recyclés (kg)</div><div class="value green" id="s-volume">0</div></div>
+      <div class="stat-tile"><div class="label">Utilisateurs actifs</div><div class="value" id="s-users">0</div></div>
+      <div class="stat-tile"><div class="label">Matériau le plus recyclé</div><div class="value" id="s-top-material" style="font-size:1.2rem">—</div></div>
+      <div class="stat-tile"><div class="label">Zone la plus active</div><div class="value" id="s-top-zone" style="font-size:1.2rem">—</div></div>
+    </div>
+
+    <div class="card mt-16">
+      <div class="card-title">Matériaux les plus recyclés (kg)</div>
+      <div id="materials-chart"></div>
+    </div>
+
+    <div class="card mt-16">
+      <div class="card-title">🗺️ Carte des flux — Sfax</div>
+      <div id="map"></div>
+    </div>
+
+    <div class="card mt-24">
+      <div class="card-title">📍 Classement des zones</div>
+      <div id="zones-table"></div>
+    </div>
+  </div>
+</main>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="assets/js/util.js"></script>
+<script src="assets/js/db.js"></script>
+<script src="assets/js/auth.js"></script>
+<script src="assets/js/ai.js"></script>
+<script>
+  const user = requireRole(["admin"]);
+  initAppNavbar("admin");
+
+  // Le pilote Sfax se limite aux signalements portant un champ "zone"
+  const sfax = DB.getSignalements().filter((s) => s.zone);
+
+  const totalVolume = Math.round(sfax.reduce((sum, s) => sum + s.quantiteKg, 0));
+  const activeUsers = new Set(sfax.map((s) => s.userId)).size;
+
+  const byMaterial = {};
+  sfax.forEach((s) => { byMaterial[s.categorie] = (byMaterial[s.categorie] || 0) + s.quantiteKg; });
+  const topMaterial = Object.entries(byMaterial).sort((a, b) => b[1] - a[1])[0];
+
+  const byZone = {};
+  sfax.forEach((s) => {
+    if (!byZone[s.zone]) byZone[s.zone] = { volume: 0, users: new Set(), count: 0 };
+    byZone[s.zone].volume += s.quantiteKg;
+    byZone[s.zone].users.add(s.userId);
+    byZone[s.zone].count += 1;
+  });
+  const zoneRows = Object.entries(byZone).sort((a, b) => b[1].volume - a[1].volume);
+  const topZone = zoneRows[0];
+
+  document.getElementById("s-volume").textContent = `${totalVolume} kg`;
+  document.getElementById("s-users").textContent = activeUsers;
+  document.getElementById("s-top-material").textContent = topMaterial ? `${getCategory(topMaterial[0]).icon} ${getCategory(topMaterial[0]).label}` : "—";
+  document.getElementById("s-top-zone").textContent = topZone ? topZone[0] : "—";
+
+  /* ---------------- Graphique matériaux ---------------- */
+  (function renderMaterialsChart() {
+    const data = Object.entries(byMaterial).map(([id, kg]) => ({ cat: getCategory(id), kg }))
+      .sort((a, b) => DANGER_RANK[b.cat.danger] - DANGER_RANK[a.cat.danger] || b.kg - a.kg);
+    const maxVal = Math.max(10, ...data.map((d) => d.kg));
+    const W = 760, H = 260, marginL = 36, marginB = 40, marginT = 16, marginR = 10;
+    const chartW = W - marginL - marginR, chartH = H - marginT - marginB;
+    const n = data.length, gap = 8;
+    const barW = (chartW - gap * (n - 1)) / n;
+
+    let gridSvg = "";
+    [0, .5, 1].forEach((f) => {
+      const y = marginT + chartH * (1 - f);
+      gridSvg += `<line x1="${marginL}" y1="${y}" x2="${W - marginR}" y2="${y}" stroke="var(--gridline)" stroke-width="1"/>`;
+      gridSvg += `<text x="${marginL - 8}" y="${y + 3}" font-size="10" fill="var(--muted)" text-anchor="end">${Math.round(maxVal * f)}</text>`;
+    });
+
+    let bars = "";
+    data.forEach((d, i) => {
+      const x = marginL + i * (barW + gap);
+      const h = (d.kg / maxVal) * chartH;
+      const y = marginT + chartH - h;
+      bars += `<rect x="${x}" y="${y}" width="${barW}" height="${h}" rx="4" fill="${DANGER_META[d.cat.danger].hex}"/>`;
+      bars += `<text x="${x + barW / 2}" y="${y - 6}" font-size="10.5" font-weight="700" text-anchor="middle" fill="#17252b">${Math.round(d.kg)}</text>`;
+      bars += `<text x="${x + barW / 2}" y="${H - marginB + 18}" font-size="13" text-anchor="middle">${d.cat.icon}</text>`;
+    });
+
+    document.getElementById("materials-chart").innerHTML =
+      `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Matériaux les plus recyclés à Sfax">${gridSvg}${bars}</svg>`;
+  })();
+
+  /* ---------------- Carte des flux ---------------- */
+  const SFAX = { lat: 34.7398, lng: 10.7600 };
+  const map = L.map("map").setView([SFAX.lat, SFAX.lng], 11);
+  L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+    attribution: "&copy; OpenStreetMap contributors",
+    maxZoom: 18,
+  }).addTo(map);
+
+  const flowMarkers = sfax.map((s) => {
+    const color = DANGER_META[s.dangerNiveau].hex;
+    const radius = 5 + Math.sqrt(s.quantiteKg);
+    return L.circleMarker([s.lat, s.lng], { radius, color: "#fff", weight: 1.5, fillColor: color, fillOpacity: 0.75 })
+      .bindPopup(`<strong>${getCategory(s.categorie).icon} ${getCategory(s.categorie).label}</strong><br>${s.quantiteKg} kg · ${escapeHtml(s.zone)}`)
+      .addTo(map);
+  });
+  if (flowMarkers.length > 0) map.fitBounds(L.featureGroup(flowMarkers).getBounds().pad(0.2));
+
+  /* ---------------- Classement des zones ---------------- */
+  const maxZoneVolume = Math.max(1, ...zoneRows.map(([, agg]) => agg.volume));
+  document.getElementById("zones-table").innerHTML = `<table class="simple">
+    <thead><tr><th>Zone</th><th>Volume</th><th>Utilisateurs</th><th>Part du total</th><th>Activité</th></tr></thead>
+    <tbody>
+      ${zoneRows.map(([zone, agg]) => {
+        const part = totalVolume ? Math.round((agg.volume / totalVolume) * 1000) / 10 : 0;
+        return `<tr>
+          <td>${escapeHtml(zone)}</td>
+          <td>${Math.round(agg.volume)} kg</td>
+          <td>${agg.users.size}</td>
+          <td>${part}%</td>
+          <td style="min-width:160px">
+            <div class="flex center-y gap-8">
+              <div class="zone-bar-track"><div class="zone-bar-fill" style="width:${(agg.volume / maxZoneVolume) * 100}%"></div></div>
+              <span class="small text-muted">${agg.count} signalement(s)</span>
+            </div>
+          </td>
+        </tr>`;
+      }).join("")}
+    </tbody>
+  </table>`;
+</script>
+</body>
+</html>
